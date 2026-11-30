@@ -44,6 +44,37 @@ function requireAdmin(): array
 }
 function badge(string $status): string
 {
-    $map = ['active' => 'green', 'approved' => 'green', 'pending' => 'amber', 'inactive' => 'red', 'suspended' => 'red'];
+    $map = ['active' => 'green', 'approved' => 'green', 'pending' => 'amber', 'inactive' => 'red', 'suspended' => 'red',
+            'ok' => 'green', 'expiring' => 'amber', 'expired' => 'red', 'open' => 'amber', 'resolved' => 'green'];
     return $map[$status] ?? 'teal';
+}
+
+// ---- Stock helpers (Stock B module) ----
+// expiry status of a batch : expired / expiring (within 90 days) / ok
+function expiryStatus(?string $date): string
+{
+    if (!$date) { return 'ok'; }
+    $days = (int) floor((strtotime($date) - strtotime(date('Y-m-d'))) / 86400);
+    if ($days < 0) { return 'expired'; }
+    return $days <= 90 ? 'expiring' : 'ok';
+}
+// front office : only owners and managers of an approved organization may change stock
+function requireStockWriter(): array
+{
+    $s = requireLogin();
+    if ($s['role'] === 'admin') { redirect('../back/stock.php'); }
+    if (!in_array($s['role'], ['owner', 'manager'], true)) { http_response_code(403); die('Access denied: only owners and managers can change stock.'); }
+    require_once __DIR__ . '/Controllers/StockC.php';
+    if (!(new StockC())->orgApproved($s['org_id'])) { flash('Your organization must be approved before you can change stock.', 'err'); redirect('stock.php'); }
+    return $s;
+}
+
+// front office : any member of an APPROVED organization may file and edit its open shortage reports
+function requireShortageWriter(): array
+{
+    $s = requireLogin();
+    if ($s['role'] === 'admin') { redirect('../back/shortages.php'); }
+    require_once __DIR__ . '/Controllers/StockC.php';
+    if (!(new StockC())->orgApproved($s['org_id'])) { flash('Your organization must be approved before you can report a shortage.', 'err'); redirect('shortages.php'); }
+    return $s;
 }

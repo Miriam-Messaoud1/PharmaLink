@@ -101,3 +101,5 @@ th { background: #f1f5f4; color: var(--dark); }
 .toolbar .spacer { flex: 1; }
 .check { display: flex; gap: 8px; align-items: center; font-weight: 700; }
 @media (max-width: 900px) { .two-cols { grid-template-columns: 1fr; } }
+input[type=number], input[type=date] { font: inherit; }
+.field input[type=date], .field input[type=number] { width: 100%; }

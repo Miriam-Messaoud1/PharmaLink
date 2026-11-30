@@ -7,6 +7,8 @@ require_once __DIR__ . '/../Models/Organization.php';
 class UserC
 {
     const ROLES = ['owner', 'manager', 'staff', 'admin'];
+    const MAX_ATTEMPTS = 5;      // business rule : lock the account after 5 wrong passwords
+    const LOCK_MINUTES = 5;      // ... for 5 minutes
 
     // ---------- READ (JOIN user - membership - organization) ----------
     public function listUsers(string $q = '', string $role = '')
@@ -235,27 +237,116 @@ class UserC
     }
 
     // ---------- LOGIN ----------
-    // returns the session array, or null when credentials are wrong, or ['error' => ...]
+    // returns the session array, or null when credentials are wrong, or ['error' => message]
     public function login($email, $password)
     {
         $row = $this->getUserByEmail($email);
-        if (!$row || !password_verify($password, $row['password_hash'])) { return null; }
-        if ((int) $row['is_active'] !== 1) { return ['error' => 'This account is deactivated. Contact the administrator.']; }
+        if (!$row) { return null; }
         $db = config::getConnexion();
         try {
-            $query = $db->prepare("SELECT m.id AS membership_id, m.role, o.id AS org_id, o.name AS org_name, o.type AS org_type
+            // rule 1 : temporarily locked account
+            $q = $db->prepare("SELECT CEIL(TIMESTAMPDIFF(SECOND, NOW(), locked_until) / 60) FROM `user` WHERE id = :id AND locked_until > NOW()");
+            $q->execute(['id' => $row['id']]);
+            $minutes = $q->fetchColumn();
+            if ($minutes) { return ['error' => "Too many failed attempts. Try again in $minutes minute(s)."]; }
+
+            if (!password_verify($password, $row['password_hash'])) {
+                $attempts = (int) $row['failed_attempts'] + 1;
+                if ($attempts >= self::MAX_ATTEMPTS) {
+                    $db->prepare("UPDATE `user` SET failed_attempts = 0, locked_until = DATE_ADD(NOW(), INTERVAL " . self::LOCK_MINUTES . " MINUTE) WHERE id = :id")->execute(['id' => $row['id']]);
+                    return ['error' => 'Too many failed attempts. Account locked for ' . self::LOCK_MINUTES . ' minutes.'];
+                }
+                $db->prepare("UPDATE `user` SET failed_attempts = :a WHERE id = :id")->execute(['a' => $attempts, 'id' => $row['id']]);
+                return null;
+            }
+            $db->prepare("UPDATE `user` SET failed_attempts = 0, locked_until = NULL WHERE id = :id")->execute(['id' => $row['id']]);
+
+            if ((int) $row['is_active'] !== 1) { return ['error' => 'This account is deactivated. Contact the administrator.']; }
+
+            $query = $db->prepare("SELECT m.id AS membership_id, m.role, o.id AS org_id, o.name AS org_name, o.type AS org_type, o.status AS org_status
                                    FROM membership m INNER JOIN organization o ON o.id = m.organization_id
                                    WHERE m.user_id = :u AND m.status = 'active'
-                                   ORDER BY (m.role = 'admin') DESC, m.id LIMIT 1");
+                                   ORDER BY (m.role = 'admin') DESC, m.id");
             $query->execute(['u' => $row['id']]);
-            $m = $query->fetch();
+            $all = $query->fetchAll();
         } catch (Exception $e) {
             die('Erreur : ' . $e->getMessage());
         }
-        if (!$m) { return ['error' => 'Your account is not linked to any active organization.']; }
+        if (!$all) { return ['error' => 'Your account is not linked to any active organization.']; }
+        // rule 2 : users of a suspended organization cannot log in
+        $m = null;
+        foreach ($all as $cand) { if ($cand['org_status'] !== 'suspended') { $m = $cand; break; } }
+        if (!$m) { return ['error' => 'Your organization is suspended. Contact the central pharmacy.']; }
         return ['id' => (int) $row['id'], 'full_name' => $row['full_name'], 'email' => $row['email'],
                 'membership_id' => (int) $m['membership_id'], 'role' => $m['role'],
                 'org_id' => (int) $m['org_id'], 'org_name' => $m['org_name'], 'org_type' => $m['org_type']];
+    }
+
+    // ---------- BUSINESS RULE 3 : an organization keeps at least one active owner (central : one admin) ----------
+    // returns a message when $userId is the last active owner/admin of an organization, otherwise null
+    public function lastOwnerMessage($userId)
+    {
+        $db = config::getConnexion();
+        try {
+            $q = $db->prepare("SELECT m.organization_id, m.role, o.name, o.type
+                               FROM membership m
+                               INNER JOIN organization o ON o.id = m.organization_id
+                               INNER JOIN `user` u ON u.id = m.user_id
+                               WHERE m.user_id = :id AND m.status = 'active' AND u.is_active = 1
+                                 AND (m.role = 'owner' OR (m.role = 'admin' AND o.type = 'central'))");
+            $q->execute(['id' => $userId]);
+            foreach ($q->fetchAll() as $r) {
+                $c = $db->prepare("SELECT COUNT(*) FROM membership m2
+                                   INNER JOIN `user` u2 ON u2.id = m2.user_id
+                                   WHERE m2.organization_id = :o AND m2.role = :r AND m2.status = 'active'
+                                     AND u2.is_active = 1 AND m2.user_id <> :id");
+                $c->execute(['o' => $r['organization_id'], 'r' => $r['role'], 'id' => $userId]);
+                if ((int) $c->fetchColumn() === 0) {
+                    return 'This user is the last active ' . $r['role'] . ' of "' . $r['name'] . '". Add another ' . $r['role'] . ' first.';
+                }
+            }
+            return null;
+        } catch (Exception $e) {
+            die('Erreur : ' . $e->getMessage());
+        }
+    }
+
+    // used by the edit form : blocks a change that would remove the last owner/admin
+    public function roleChangeMessage($userId, $newOrgId, $newRole, $newMembershipStatus, $newActive)
+    {
+        $cur = $this->getMembershipForUser($userId);
+        if (!$cur) { return null; }
+        $db = config::getConnexion();
+        $q = $db->prepare("SELECT organization_id FROM membership WHERE id = :m");
+        $q->execute(['m' => $cur['id']]);
+        $curOrg = (int) $q->fetchColumn();
+        $changed = !$newActive || (int) $newOrgId !== $curOrg || $newRole !== $cur['role'] || $newMembershipStatus !== 'active';
+        return $changed ? $this->lastOwnerMessage($userId) : null;
+    }
+
+    public function setActive($id, $value)
+    {
+        $db = config::getConnexion();
+        try {
+            $db->prepare("UPDATE `user` SET is_active = :v WHERE id = :id")->execute(['v' => $value ? 1 : 0, 'id' => $id]);
+        } catch (Exception $e) {
+            die('Erreur : ' . $e->getMessage());
+        }
+    }
+
+    // team of one organization (JOIN user - membership), shown to owners in the front office
+    public function listMembers($orgId)
+    {
+        $db = config::getConnexion();
+        try {
+            $q = $db->prepare("SELECT u.id, u.full_name, u.email, u.phone, u.is_active, m.role, m.status
+                               FROM membership m INNER JOIN `user` u ON u.id = m.user_id
+                               WHERE m.organization_id = :o ORDER BY FIELD(m.role, 'owner', 'manager', 'staff', 'admin'), u.full_name");
+            $q->execute(['o' => $orgId]);
+            return $q->fetchAll();
+        } catch (Exception $e) {
+            die('Erreur : ' . $e->getMessage());
+        }
     }
 
     // ---------- SERVER-SIDE VALIDATION (returns a list of error messages) ----------
@@ -265,7 +356,7 @@ class UserC
         $name = trim($d['full_name'] ?? '');
         if (mb_strlen($name) < 3 || mb_strlen($name) > 100) { $errors[] = 'Full name must have 3 to 100 characters.'; }
         $email = trim($d['email'] ?? '');
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) { $errors[] = 'Email address is not valid.'; }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($email) > 150) { $errors[] = 'Email address is not valid.'; }
         elseif ($this->emailExists($email, $excludeId)) { $errors[] = 'This email is already used.'; }
         $phone = trim($d['phone'] ?? '');
         if ($phone !== '' && !preg_match('/^\+?[0-9 ]{8,15}$/', $phone)) { $errors[] = 'Phone must contain 8 to 15 digits.'; }

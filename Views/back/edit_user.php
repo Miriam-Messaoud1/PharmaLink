@@ -18,6 +18,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors = $userC->validate($_POST, false, $id);
         if (!in_array($_POST['membership_status'] ?? '', ['pending', 'active', 'suspended'], true)) { $errors[] = 'Unknown membership status.'; }
         if ($id === (int) $_SESSION['user']['id'] && !isset($_POST['is_active'])) { $errors[] = 'You cannot deactivate your own account.'; }
+        if (!$errors && ($msg = $userC->roleChangeMessage($id, (int) ($_POST['organization_id'] ?? 0), $_POST['role'], $_POST['membership_status'], isset($_POST['is_active'])))) { $errors[] = $msg; }
         if (!$errors) {
             $user = new User($id, trim($_POST['full_name']), trim($_POST['email']),
                              ($_POST['password'] ?? '') !== '' ? password_hash($_POST['password'], PASSWORD_DEFAULT) : null,

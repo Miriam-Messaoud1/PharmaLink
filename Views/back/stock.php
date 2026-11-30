@@ -1,0 +1,71 @@
+<?php
+require_once __DIR__ . '/../../helpers.php';
+require_once __DIR__ . '/../../Controllers/StockC.php';
+require_once __DIR__ . '/../../Controllers/OrganizationC.php';
+
+requireAdmin();
+$stockC = new StockC();
+$q      = trim($_GET['q'] ?? '');
+$orgId  = (int) ($_GET['org_id'] ?? 0);
+$status = in_array($_GET['status'] ?? '', ['expired', 'expiring', 'ok'], true) ? $_GET['status'] : '';
+$rows   = $stockC->listStock(['q' => $q, 'org_id' => $orgId, 'status' => $status]);
+$stats  = $stockC->stats($orgId ?: null);
+$orgs   = (new OrganizationC())->listOrganizations();
+$flash  = flash();
+$title = 'Stock - PharmaLink Admin'; $currentPage = 'stock';
+require_once 'includes/head.php';
+require_once 'includes/sidebar.php';
+?>
+    <main class="main-wrapper">
+        <?php require_once 'includes/header.php'; ?>
+        <div class="title-wrapper"><h2>Stock</h2></div>
+        <?php if ($flash): ?><div class="alert <?= $flash[1] === 'err' ? 'alert-err' : '' ?>"><?= e($flash[0]) ?></div><?php endif; ?>
+
+        <div class="stats">
+            <div class="card stat"><div class="label">Stock rows</div><div class="value"><?= $stats['lines'] ?></div></div>
+            <div class="card stat"><div class="label">Units in stock</div><div class="value"><?= $stats['units'] ?></div></div>
+            <div class="card stat warn"><div class="label">Expiring within 90 days</div><div class="value"><?= $stats['expiring'] ?></div></div>
+            <div class="card stat warn"><div class="label">Expired (still in stock)</div><div class="value"><?= $stats['expired'] ?></div></div>
+        </div>
+
+        <form class="toolbar" method="get" action="stock.php">
+            <input type="text" name="q" placeholder="Product, batch or warehouse" value="<?= e($q) ?>">
+            <select name="org_id"><option value="">All organizations</option>
+                <?php foreach ($orgs as $o): ?><option value="<?= (int) $o['id'] ?>" <?= $orgId === (int) $o['id'] ? 'selected' : '' ?>><?= e($o['name']) ?></option><?php endforeach; ?></select>
+            <select name="status"><option value="">Any expiry</option>
+                <?php foreach (['expiring' => 'Expiring soon', 'expired' => 'Expired', 'ok' => 'OK'] as $v => $l): ?><option value="<?= $v ?>" <?= $status === $v ? 'selected' : '' ?>><?= $l ?></option><?php endforeach; ?></select>
+            <button class="btn" type="submit">Filter</button>
+            <span class="spacer"></span>
+            <a class="btn btn-orange" href="add_stock.php">+ Add stock</a>
+        </form>
+
+        <table>
+            <tr><th>Product</th><th>Batch</th><th>Expiry</th><th>Warehouse</th><th>Organization</th><th>Qty</th><th>Adjust</th><th>Actions</th></tr>
+            <?php if (!$rows): ?><tr><td colspan="8" class="muted">No stock found.</td></tr><?php endif; ?>
+            <?php foreach ($rows as $r): $es = expiryStatus($r['expiry_date']); ?>
+                <tr>
+                    <td><?= e($r['product']) ?><br><span class="muted"><?= e($r['dosage']) ?></span></td>
+                    <td><?= e($r['batch_number']) ?></td>
+                    <td><?= e($r['expiry_date']) ?><br><span class="pill pill-<?= badge($es) ?>" style="min-width:0;padding:2px 10px"><?= $es ?></span></td>
+                    <td><?= $r['warehouse'] ? e($r['warehouse']) : '<span class="muted">shop</span>' ?></td>
+                    <td><?= e($r['organization']) ?></td>
+                    <td><strong><?= (int) $r['quantity'] ?></strong></td>
+                    <td>
+                        <form class="inline-form" method="post" action="adjust_stock.php" data-validate>
+                            <?= csrf_field() ?><input type="hidden" name="id" value="<?= (int) $r['id'] ?>">
+                            <input type="number" name="delta" step="1" placeholder="+/-" style="width:78px;padding:5px 8px;border:1px solid #cbd5e1;border-radius:8px" required>
+                            <button class="btn" type="submit">Apply</button>
+                        </form>
+                    </td>
+                    <td>
+                        <a class="btn btn-outline" href="edit_stock.php?id=<?= (int) $r['id'] ?>">Edit</a>
+                        <a class="btn btn-outline" href="transfer_stock.php?id=<?= (int) $r['id'] ?>">Transfer</a>
+                        <form class="inline-form" method="post" action="delete_stock.php">
+                            <?= csrf_field() ?><input type="hidden" name="id" value="<?= (int) $r['id'] ?>">
+                            <button class="btn btn-red" type="submit" data-confirm="Delete this stock row?">Delete</button>
+                        </form>
+                    </td>
+                </tr>
+            <?php endforeach; ?>
+        </table>
+<?php require_once 'includes/footer.php'; ?>

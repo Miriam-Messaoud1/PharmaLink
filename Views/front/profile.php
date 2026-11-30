@@ -71,6 +71,13 @@ $pageTitle = 'My account - PharmaLink'; $currentPage = 'profile';
                 </table>
             <?php endif; ?>
             <p class="muted">Member since <?= e(substr($row['created_at'], 0, 10)) ?></p>
+            <h3>Close my account</h3>
+            <p class="muted">Your account is deactivated and you are logged out. An administrator can reactivate it.</p>
+            <form method="post" action="close_account.php">
+                <?= csrf_field() ?>
+                <div class="field"><label for="close_password">Confirm with your password</label><input type="password" id="close_password" name="password" required></div>
+                <button type="submit" class="btn btn-danger" data-confirm="Close your account?">Close my account</button>
+            </form>
         </div>
     </div>
 </main>

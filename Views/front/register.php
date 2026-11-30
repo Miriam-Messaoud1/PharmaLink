@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../../helpers.php';
 require_once __DIR__ . '/../../Controllers/UserC.php';
+require_once __DIR__ . '/../../Controllers/OrganizationC.php';
 
 $userC = new UserC();
 $errors = [];
@@ -9,9 +10,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     else {
         $errors = $userC->validate($_POST, true);
         if (($_POST['password'] ?? '') !== ($_POST['confirm'] ?? '')) { $errors[] = 'Passwords do not match.'; }
-        if (!in_array($_POST['org_type'] ?? '', ['pharmacy', 'supplier'], true)) { $errors[] = 'Invalid organization type.'; }
-        if (trim($_POST['org_name'] ?? '') === '') { $errors[] = 'Organization name is required.'; }
-        if (trim($_POST['licence_number'] ?? '') === '') { $errors[] = 'Licence number is required.'; }
+        $errors = array_merge($errors, (new OrganizationC())->validate($_POST, 0, false, true));   // name, type, licence (unique), city
         if (!$errors) {
             // role is forced to "owner" : nobody can register as admin
             $user = new User(null, trim($_POST['full_name']), trim($_POST['email']),
